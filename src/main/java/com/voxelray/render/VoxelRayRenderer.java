@@ -62,6 +62,7 @@ import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL33;
 import org.lwjgl.system.MemoryStack;
 
 import java.nio.FloatBuffer;
@@ -229,7 +230,7 @@ public final class VoxelRayRenderer {
     }
 
     private static int ensureMainCompositeFbo(int colorGlId, int depthGlId) {
-        if (cachedMainFbo != 0 && cachedMainColorGlId == colorGlId && cachedMainDepthGlId == depthGlId) {
+        if (cachedMainFbo != 0 && cachedMainColorGlId == colorGlId) {
             return cachedMainFbo;
         }
         if (cachedMainFbo == 0) {
@@ -238,8 +239,15 @@ public final class VoxelRayRenderer {
         int prevFbo = GL11.glGetInteger(GL30.GL_FRAMEBUFFER_BINDING);
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, cachedMainFbo);
         GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, colorGlId, 0);
-        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL11.GL_TEXTURE_2D, depthGlId, 0);
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL11.GL_TEXTURE_2D, 0, 0);
+        GL11.glDrawBuffer(GL30.GL_COLOR_ATTACHMENT0);
+        GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+        int status = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, prevFbo);
+        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+            VoxelRayMod.LOGGER.warn("Lossless Shaders mainCompositeFbo incomplete: 0x{}", Integer.toHexString(status));
+            return 0;
+        }
         cachedMainColorGlId = colorGlId;
         cachedMainDepthGlId = depthGlId;
         return cachedMainFbo;
@@ -548,6 +556,9 @@ public final class VoxelRayRenderer {
             return;
         }
         int mainFbo = ensureMainCompositeFbo(colorGlId, depthGlId);
+        if (mainFbo == 0) {
+            return;
+        }
 
         int downscale = VoxelRayConfig.CLIENT.downscaleFactor.get();
         int waterReflW = VoxelRayConfig.CLIENT.waterReflectResolution.get();
@@ -562,24 +573,20 @@ public final class VoxelRayRenderer {
         boolean metalReflectReady = VoxelRayConfig.CLIENT.enableMetallicReflections.get() && WATER_REFLECT_BUILDER.hasMetallicBlocks();
         int waterGridTexId = (waterReflectReady || metalReflectReady) ? WATER_REFLECT_BUILDER.uploadIfDirty() : 0;
 
-        int prevFbo = GL11.glGetInteger(GL30.GL_FRAMEBUFFER_BINDING);
+        int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
         int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
         int prevActiveTex = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
-        GL13.glActiveTexture(GL13.GL_TEXTURE0);
-        int prevTex0 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GL13.glActiveTexture(GL13.GL_TEXTURE1);
-        int prevTex1 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GL13.glActiveTexture(GL13.GL_TEXTURE2);
-        int prevTex2 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GL13.glActiveTexture(GL13.GL_TEXTURE3);
-        int prevTex3 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GL13.glActiveTexture(GL13.GL_TEXTURE4);
-        int prevTex4 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GL13.glActiveTexture(GL13.GL_TEXTURE5);
-        int prevTex5 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GL13.glActiveTexture(GL13.GL_TEXTURE6);
-        int prevTex6 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int[] prevTex = new int[7];
+        int[] prevSamplers = new int[7];
+        for (int u = 0; u < 7; u++) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0 + u);
+            prevTex[u] = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+            prevSamplers[u] = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
+            // Unbind Blaze3D/Renderpearl GpuSampler objects so mipmapped samplers do not black out non-mipmapped FBO textures!
+            GL33.glBindSampler(u, 0);
+        }
         int[] prevViewport = new int[4];
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
         boolean prevDepthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
@@ -593,6 +600,7 @@ public final class VoxelRayRenderer {
         GL11.glDisable(GL11.GL_CULL_FACE);
         GL11.glDisable(GL11.GL_SCISSOR_TEST);
         GL11.glDepthMask(false);
+        GL11.glColorMask(true, true, true, true);
 
         // 1. Blit current scene color to offscreen FBO
         GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, mainFbo);
@@ -1085,24 +1093,16 @@ public final class VoxelRayRenderer {
         }
 
         // Restore full OpenGL state cleanly (prevents conflicts with The Broken Script PostChain/EffectInstance shaders)
-        GL13.glActiveTexture(GL13.GL_TEXTURE6);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex6);
-        GL13.glActiveTexture(GL13.GL_TEXTURE5);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex5);
-        GL13.glActiveTexture(GL13.GL_TEXTURE4);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex4);
-        GL13.glActiveTexture(GL13.GL_TEXTURE3);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex3);
-        GL13.glActiveTexture(GL13.GL_TEXTURE2);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex2);
-        GL13.glActiveTexture(GL13.GL_TEXTURE1);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex1);
-        GL13.glActiveTexture(GL13.GL_TEXTURE0);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex0);
+        for (int u = 6; u >= 0; u--) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0 + u);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex[u]);
+            GL33.glBindSampler(u, prevSamplers[u]);
+        }
         GL13.glActiveTexture(prevActiveTex);
         GL30.glBindVertexArray(prevVao);
         GL20.glUseProgram(prevProgram);
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, prevFbo);
+        GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
         GL11.glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
         GL11.glDepthMask(prevDepthMask);
         if (depthWasEnabled) GL11.glEnable(GL11.GL_DEPTH_TEST); else GL11.glDisable(GL11.GL_DEPTH_TEST);
