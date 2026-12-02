@@ -300,7 +300,6 @@ public final class VoxelTreeBuilder {
         }
         if (state.is(BlockTags.LEAVES)
                 || state.is(BlockTags.FLOWERS)
-                || state.is(BlockTags.SAPLINGS)
                 || state.is(BlockTags.CROPS)
                 || state.is(BlockTags.REPLACEABLE_BY_TREES)) {
             return true;
